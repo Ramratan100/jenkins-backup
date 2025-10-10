@@ -1,0 +1,138 @@
+---
+- name: Jenkins Disaster Recovery - Complete Restore
+  hosts: jenkins_servers
+  become: yes
+  vars:
+    jenkins_home: "/var/lib/jenkins"
+    jenkins_user: "jenkins"
+    jenkins_group: "jenkins"
+    backup_git_repo: "git@your-git-server:company/jenkins-backup.git"
+    restore_dir: "/opt/jenkins-restore"
+    java_version: "11"
+    
+  tasks:
+    - name: Install required packages
+      apt:
+        name:
+          - git
+          - openjdk-{{ java_version }}-jdk
+          - wget
+          - gnupg2
+          - curl
+        state: present
+        update_cache: yes
+
+    - name: Add Jenkins repository key
+      apt_key:
+        url: https://pkg.jenkins.io/debian-stable/jenkins.io.key
+        state: present
+
+    - name: Add Jenkins repository
+      apt_repository:
+        repo: 'deb https://pkg.jenkins.io/debian-stable binary/'
+        state: present
+
+    - name: Install Jenkins
+      apt:
+        name: jenkins
+        state: present
+        update_cache: yes
+
+    - name: Stop Jenkins service
+      systemd:
+        name: jenkins
+        state: stopped
+
+    - name: Clone backup repository
+      git:
+        repo: "{{ backup_git_repo }}"
+        dest: "{{ restore_dir }}"
+        version: main
+        force: yes
+      become_user: "{{ jenkins_user }}"
+
+    - name: Decrypt credentials backup
+      shell: |
+        cd {{ restore_dir }}
+        openssl enc -d -aes-256-cbc -in credentials-backup-encrypted.tar.gz.enc -out credentials-backup.tar.gz -k "YOUR_STRONG_PASSWORD"
+        tar xzf credentials-backup.tar.gz
+      args:
+        executable: /bin/bash
+
+    - name: Restore Jenkins home directory
+      synchronize:
+        src: "{{ restore_dir }}/jenkins-home-backup/"
+        dest: "{{ jenkins_home }}/"
+        delete: yes
+        recursive: yes
+      delegate_to: "{{ inventory_hostname }}"
+
+    - name: Set proper permissions
+      file:
+        path: "{{ jenkins_home }}"
+        owner: "{{ jenkins_user }}"
+        group: "{{ jenkins_group }}"
+        recurse: yes
+
+    - name: Start Jenkins service
+      systemd:
+        name: jenkins
+        state: started
+        enabled: yes
+
+    - name: Wait for Jenkins to start
+      uri:
+        url: "http://localhost:8080"
+        status_code: 200,403
+      register: result
+      until: result.status in [200, 403]
+      retries: 60
+      delay: 5
+
+    - name: Install Jenkins plugins from backup
+      shell: |
+        JENKINS_HOME={{ jenkins_home }}
+        
+        # Wait for Jenkins to be fully ready
+        sleep 30
+        
+        # Install plugins
+        while IFS=: read -r plugin version; do
+          echo "Installing $plugin:$version"
+          java -jar {{ jenkins_home }}/jenkins-cli.jar -s http://localhost:8080/ -auth admin:$(cat {{ jenkins_home }}/secrets/initialAdminPassword) install-plugin "$plugin:$version" || true
+        done < {{ restore_dir }}/plugins.txt
+        
+        # Restart Jenkins
+        java -jar {{ jenkins_home }}/jenkins-cli.jar -s http://localhost:8080/ -auth admin:$(cat {{ jenkins_home }}/secrets/initialAdminPassword) safe-restart
+      args:
+        executable: /bin/bash
+      become_user: "{{ jenkins_user }}"
+
+    - name: Wait for Jenkins restart
+      uri:
+        url: "http://localhost:8080"
+        status_code: 200,403
+      register: result
+      until: result.status in [200, 403]
+      retries: 60
+      delay: 10
+
+    - name: Create DSL seed job (if exists)
+      copy:
+        src: "{{ restore_dir }}/dsl-jobs/seed-job.groovy"
+        dest: "{{ jenkins_home }}/init.groovy.d/seed-job.groovy"
+        owner: "{{ jenkins_user }}"
+        group: "{{ jenkins_group }}"
+        mode: '0644'
+      when: "'dsl-jobs' in lookup('fileglob', restore_dir + '/dsl-jobs/*.groovy')"
+
+    - name: Final restart
+      systemd:
+        name: jenkins
+        state: restarted
+
+  handlers:
+    - name: restart jenkins
+      systemd:
+        name: jenkins
+        state: restarted
