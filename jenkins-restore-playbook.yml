@@ -6,10 +6,16 @@
     jenkins_home: "/var/lib/jenkins"
     jenkins_user: "jenkins"
     jenkins_group: "jenkins"
-    backup_git_repo: "git@your-git-server:company/jenkins-backup.git"
+    backup_git_repo: "git@github.com:Ramratan100/jenkins-backup.git"
     restore_dir: "/opt/jenkins-restore"
-    java_version: "11"
-    
+    java_version: "17"   # Recommended for modern Jenkins versions
+    jenkins_url: "http://34.170.174.30:8080/"
+
+  vars_prompt:
+    - name: encrypt_password
+      prompt: "Enter ENCRYPT_PASSWORD used during backup"
+      private: yes
+
   tasks:
     - name: Install required packages
       apt:
@@ -19,6 +25,7 @@
           - wget
           - gnupg2
           - curl
+          - rsync
         state: present
         update_cache: yes
 
@@ -54,8 +61,11 @@
     - name: Decrypt credentials backup
       shell: |
         cd {{ restore_dir }}
-        openssl enc -d -aes-256-cbc -in credentials-backup-encrypted.tar.gz.enc -out credentials-backup.tar.gz -k "YOUR_STRONG_PASSWORD"
+        enc_file=$(ls credentials-backup-encrypted-*.tar.gz.enc | head -n1)
+        echo "Decrypting $enc_file..."
+        openssl enc -d -aes-256-cbc -in "$enc_file" -out credentials-backup.tar.gz -k "{{ encrypt_password }}"
         tar xzf credentials-backup.tar.gz
+        rm -f credentials-backup.tar.gz
       args:
         executable: /bin/bash
 
@@ -82,49 +92,57 @@
 
     - name: Wait for Jenkins to start
       uri:
-        url: "http://localhost:8080"
+        url: "{{ jenkins_url }}"
         status_code: 200,403
       register: result
       until: result.status in [200, 403]
       retries: 60
       delay: 5
 
+    - name: Download Jenkins CLI jar
+      shell: |
+        wget -q {{ jenkins_url }}jnlpJars/jenkins-cli.jar -O {{ jenkins_home }}/jenkins-cli.jar
+        chown {{ jenkins_user }}:{{ jenkins_group }} {{ jenkins_home }}/jenkins-cli.jar
+      args:
+        executable: /bin/bash
+
     - name: Install Jenkins plugins from backup
       shell: |
         JENKINS_HOME={{ jenkins_home }}
-        
-        # Wait for Jenkins to be fully ready
         sleep 30
-        
-        # Install plugins
+        echo "Installing plugins..."
         while IFS=: read -r plugin version; do
           echo "Installing $plugin:$version"
-          java -jar {{ jenkins_home }}/jenkins-cli.jar -s http://localhost:8080/ -auth admin:$(cat {{ jenkins_home }}/secrets/initialAdminPassword) install-plugin "$plugin:$version" || true
+          java -jar {{ jenkins_home }}/jenkins-cli.jar -s {{ jenkins_url }} \
+            -auth admin:$(cat {{ jenkins_home }}/secrets/initialAdminPassword) \
+            install-plugin "$plugin:$version" || true
         done < {{ restore_dir }}/plugins.txt
-        
-        # Restart Jenkins
-        java -jar {{ jenkins_home }}/jenkins-cli.jar -s http://localhost:8080/ -auth admin:$(cat {{ jenkins_home }}/secrets/initialAdminPassword) safe-restart
+
+        echo "Restarting Jenkins safely..."
+        java -jar {{ jenkins_home }}/jenkins-cli.jar -s {{ jenkins_url }} \
+          -auth admin:$(cat {{ jenkins_home }}/secrets/initialAdminPassword) \
+          safe-restart
       args:
         executable: /bin/bash
       become_user: "{{ jenkins_user }}"
 
     - name: Wait for Jenkins restart
       uri:
-        url: "http://localhost:8080"
+        url: "{{ jenkins_url }}"
         status_code: 200,403
       register: result
       until: result.status in [200, 403]
       retries: 60
       delay: 10
 
-    - name: Create DSL seed job (if exists)
+    - name: Copy DSL Seed Job (if available)
       copy:
         src: "{{ restore_dir }}/dsl-jobs/seed-job.groovy"
         dest: "{{ jenkins_home }}/init.groovy.d/seed-job.groovy"
         owner: "{{ jenkins_user }}"
         group: "{{ jenkins_group }}"
         mode: '0644'
-      when: "'dsl-jobs' in lookup('fileglob', restore_dir + '/dsl-jobs/*.groovy')"
+      when: "'seed-job.groovy' in lookup('fileglob', restore_dir + '/dsl-jobs/*.groovy')"
 
     - name: Final restart
       systemd:
@@ -136,3 +154,4 @@
       systemd:
         name: jenkins
         state: restarted
+

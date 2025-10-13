@@ -8,7 +8,7 @@ set -euo pipefail
 # === Configuration ===
 JENKINS_HOME="/var/lib/jenkins"
 BACKUP_DIR="/opt/jenkins-backup"
-GIT_REPO="git@your-git-server:company/jenkins-backup.git"
+GIT_REPO="git@github.com:Ramratan100/jenkins-backup.git"
 JENKINS_URL="http://34.63.0.194:8080/"
 JENKINS_USER="Ram"
 JENKINS_PASS="123"  # Using initial password (not secure, but per request)
