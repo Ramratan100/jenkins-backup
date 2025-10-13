@@ -8,8 +8,8 @@ set -euo pipefail
 # === Configuration ===
 JENKINS_HOME="/var/lib/jenkins"
 BACKUP_DIR="/opt/jenkins-backup"
-GIT_REPO="git@github.com:Ramratan100/jenkins-backup.git"
-JENKINS_URL="http://34.63.0.194:8080/"
+GIT_REPO="https://github.com/Ramratan100/jenkins-backup.git"
+JENKINS_URL="http://127.0.0.1:8080/"        # ✅ Updated to IPv4 localhost
 JENKINS_USER="Ram"
 JENKINS_PASS="123"  # Using initial password (not secure, but per request)
 DATE=$(date +%Y%m%d_%H%M%S)
